@@ -1,2 +1,6 @@
 .env
 *.log
+# Donnees de prospection : ne jamais publier
+*.csv
+*.cache.json
+*.cache.tmp
