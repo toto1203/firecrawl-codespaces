@@ -19,7 +19,7 @@ import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 PATHS = ["/mentions_legales/", "/"]
 SHARED_FROM = 4  # vu chez au moins 4 agences : siege, hebergeur, mediateur, groupe...
@@ -28,10 +28,12 @@ PHONE = re.compile(r"(?<!\d)(?<!\d\.)(?:(?:\+|00)33[\s.\-]*(?:\(0\)[\s.\-]*)?|0)
 IGNORED = re.compile(r"\.(?:png|jpe?g|webp|gif|svg|css|js)$|@(?:domaine|example|exemple|sentry)\.|^exemple@", re.I)
 HEAD_OFFICE = re.compile(r"^(?:dpo|rgpd)@|@century21france\.", re.I)
 FREEMAIL = re.compile(r"@(?:gmail|orange|wanadoo|outlook|hotmail|yahoo|free|sfr|laposte|live|icloud)\.", re.I)
+HOST_PHONE = "01 55 95 45 00"  # Naxos, hebergeur cite dans les mentions legales du reseau
+EMAIL_IMAGE = re.compile(r'Adresse mail\s*</strong>\s*:?\s*<img[^>]*?src="([^"]+)"', re.I)
 GENERIC = re.compile(r"agence|contact|info|accueil|location|gestion|syndic|vente|transaction|immo|century|c21|"
                      r"commercial|direction|secretariat|compta|service|locatif|bonjour|hello|dpo|rgpd", re.I)
 NEW = ["emails_complementaires", "emails_nominatifs", "telephones_complementaires",
-       "contacts_partages", "source_contact", "statut_enrichissement"]
+       "contacts_tiers", "email_en_image", "source_contact", "statut_enrichissement"]
 
 
 def belongs(email, site):
@@ -90,7 +92,7 @@ def scrape(api, url):
 
 def visit(api, site):
     """Lit les mentions legales et l'accueil du site."""
-    found, errors = {"emails": {}, "phones": {}, "pages": 0, "retry": False}, []
+    found, errors = {"emails": {}, "phones": {}, "images": [], "pages": 0, "retry": False}, []
     for path in PATHS:
         url = site.rstrip("/") + path
         page, error = scrape(api, url)
@@ -101,6 +103,10 @@ def visit(api, site):
             continue
         found["pages"] += 1
         emails, phones = extract(page)
+        for source in EMAIL_IMAGE.findall(page):
+            link = urljoin(url, html.unescape(source))
+            if link not in found["images"]:
+                found["images"].append(link)
         for value in emails:
             found["emails"].setdefault(value, url)
         for value in phones:
@@ -115,20 +121,24 @@ def enrich(row, result, shared):
         out["statut_enrichissement"] = "non traite" if row["site_web"] else "pas de site web"
         return out
     known = phone(row["telephone"])
+    shared = shared | {HOST_PHONE}
+    out["email_en_image"] = ", ".join(result["images"])
+    shared = shared | {e for e in result["emails"] if not belongs(e, row["site_web"])}
     emails = sorted(e for e in result["emails"] if e not in shared)
     phones = sorted(p for p in result["phones"] if p not in shared and p != known)
     generic = [e for e in emails if GENERIC.search(e.split("@")[0]) or not re.match(r"[a-z-]+[._][a-z-]+@", e)]
-    own = [e for e in generic if belongs(e, row["site_web"])]
-    if not out["email"] and own:
-        out["email"] = own[0]
+    if not out["email"] and generic:
+        out["email"] = generic[0]
     out["emails_complementaires"] = ", ".join(e for e in generic if e != out["email"])
     out["emails_nominatifs"] = ", ".join(e for e in emails if e not in generic)
     out["telephones_complementaires"] = ", ".join(phones)
-    out["contacts_partages"] = ", ".join(sorted(
+    out["contacts_tiers"] = ", ".join(sorted(
         v for v in [*result["emails"], *result["phones"]] if v in shared and v != known))
     sources = {**result["emails"], **result["phones"]}
     out["source_contact"] = ", ".join(sorted({sources[v] for v in emails + phones}))
-    if emails or phones:
+    if result["images"] and not emails:
+        out["statut_enrichissement"] = "email publie en image"
+    elif emails or phones:
         out["statut_enrichissement"] = "contact trouve"
     elif result["pages"] and result["retry"]:
         out["statut_enrichissement"] = "lecture partielle, a relancer : " + result["error"]
@@ -166,6 +176,7 @@ def main():
             if old:  # une relance ratee n'efface pas ce qui a deja ete lu
                 for kind in ("emails", "phones"):
                     result[kind] = {**old[kind], **result[kind]}
+                result["images"] = result["images"] or old["images"]
                 result["pages"] = max(old["pages"], result["pages"])
             cache[site] = result
             temporary = cache_path.with_suffix(".tmp")
@@ -190,6 +201,7 @@ def main():
     treated = [r for r in done if r["statut_enrichissement"] not in ("non traite", "pas de site web")]
     print(f"\nLignes traitees : {len(treated)}")
     print("Avec email :", sum(bool(r["email"] or r["emails_nominatifs"]) for r in treated))
+    print("Avec email publie en image :", sum(bool(r["email_en_image"]) for r in treated))
     print("Avec telephone complementaire :", sum(bool(r["telephones_complementaires"]) for r in treated))
     print("En erreur :", sum(r["statut_enrichissement"].startswith("erreur") for r in treated))
     print("Fichier :", output)
