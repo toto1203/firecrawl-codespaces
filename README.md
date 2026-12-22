@@ -9,6 +9,8 @@ This repo gives you a one-command setup for Firecrawl inside a GitHub Codespace 
 - Firecrawl API running on a free cloud machine (16 GB RAM / 4 cores)
 - Zero API keys — no OpenAI, no Supabase, no credit card
 - Auto-starts Firecrawl every time the Codespace resumes
+- A pinned, reviewed Firecrawl version — the same code runs on every start (see [Pinned versions](#pinned-versions))
+- A small tool that finds the emails and phone numbers published on a list of websites (see [Find emails and phone numbers](#find-emails-and-phone-numbers))
 - ~5 minutes from zero to working Firecrawl instance
 
 ## What you don't get
@@ -48,9 +50,9 @@ gh codespace create \
 
 The Codespace runs `setup.sh` automatically on creation. It:
 
-1. Clones Firecrawl
-2. Creates a minimal `.env` (port 3663, no auth, no API keys)
-3. Copies a `docker-compose.override.yaml` that uses pre-built images (faster startup)
+1. Clones Firecrawl at the pinned release and checks the commit
+2. Creates a minimal `.env` (port 3663, no auth, no API keys, admin routes off)
+3. Copies a `docker-compose.override.yaml` that uses pre-built images pinned by digest and publishes the API on loopback only
 4. Starts the Docker stack
 5. Waits for the health check to pass
 
@@ -84,9 +86,58 @@ Add this to your project's `CLAUDE.md`:
 Verify it works:
 
 ```bash
-curl http://localhost:3663/health
+curl http://localhost:3663/health/liveness
 # {"status": "ok"}
 ```
+
+## Find emails and phone numbers
+
+`find_contacts.py` reads a list of business websites through your Firecrawl instance and writes the emails and phone numbers it finds to a CSV. For each site it reads the home page, then up to three internal pages likely to carry contact details (contact, legal notice, agency, team).
+
+It needs only `python3`, no packages. Run it on your local machine once the tunnel is open, or inside the Codespace.
+
+```bash
+# One or more sites
+python3 find_contacts.py https://www.agence-exemple.fr https://www.autre-agence.fr
+
+# A file with one site per line, written to a CSV
+python3 find_contacts.py --file sites.txt --output contacts.csv
+```
+
+The CSV has five columns: `site`, `type` (`email` or `phone`), `value`, `kind` and `source_url` (the page where it was found). Phone numbers are normalised to international form (`+33123456789`); French national formats such as `01 23 45 67 89` are recognised.
+
+Useful options:
+
+- `--generic-only` keeps only clearly generic addresses (`contact@`, `agence@`, `location@`...) and drops everything else, including `agence.lyon@`-style addresses it cannot tell from a name. Phone numbers are not filtered.
+- `--max-pages N` sets how many pages are read per site, home page included (default 4).
+- `--delay S` sets the pause between two pages (default 2 seconds).
+- `--api URL` points to another Firecrawl instance (default `http://localhost:3663`).
+
+Things to know before using it at scale:
+
+- **Personal data.** An address like `prenom.nom@agence.fr` (marked `personal` in the `kind` column) is personal data under the GDPR even when it is published. Collecting it for prospecting needs a legal basis and an opt-out; `--generic-only` avoids the question for emails. A mobile number can be personal data too, and the tool cannot tell an agency line from an agent's own phone.
+- **robots.txt is checked** by default: pages a site disallows are skipped, and `--ignore-robots` turns the check off. The check is simple (wildcard rules are not interpreted, and a site whose robots.txt cannot be read is treated as allowed).
+- **Some sites will fail.** Requests leave from a datacenter IP with no anti-bot bypass, so sites behind Cloudflare or similar protection may return nothing. Pages that fail or answer with an error status are reported on the terminal and the run continues.
+- **Emails hidden behind a contact form or an image are not found.**
+
+## Pinned versions
+
+Firecrawl itself does not float. `setup.sh` clones one Firecrawl release tag and refuses to start if the commit behind that tag is not the expected one; `docker-compose.override.yaml` references the three pre-built images by digest.
+
+- Firecrawl source: tag `v2.11.987`, commit `16d94e5`
+- `ghcr.io/firecrawl/firecrawl`: `2.11.987`, by digest
+- `ghcr.io/firecrawl/playwright-service`: by digest (no version tags are published)
+- `ghcr.io/firecrawl/nuq-postgres`: by digest (no version tags are published)
+
+Redis, RabbitMQ and FoundationDB come from Firecrawl's own compose file and keep its tags (`redis:alpine`, `rabbitmq:3-management`, `foundationdb/foundationdb:7.3.63`). These are official images referenced by tag, not by digest.
+
+To upgrade, change `FIRECRAWL_TAG` and `FIRECRAWL_COMMIT` in `setup.sh` and the digests in `docker-compose.override.yaml` together, then rebuild the Codespace.
+
+## Security notes
+
+- The Firecrawl API has **no authentication**. It is published on `127.0.0.1` only and reached through the private Codespaces tunnel. Do not make port 3663 public.
+- `BULL_AUTH_KEY` is not set, so Firecrawl's admin routes and queue UI stay off.
+- Do not attach Codespaces secrets to this repository: everything running in the Codespace can read them.
 
 ## Keeping it alive
 
@@ -134,6 +185,8 @@ The tunnel (`gh codespace ports forward`) is recommended for Claude Code. Two ot
 
 ### Public port (quick demos)
 
+> **Avoid this.** The API has no authentication: a public port lets anyone on the internet use your instance to fetch pages.
+
 ```bash
 # Inside the Codespace:
 gh codespace ports visibility 3663:public -c $CODESPACE_NAME
@@ -173,8 +226,9 @@ Token rotates on every restart — high maintenance.
 ```
 .devcontainer/
   devcontainer.json        # Codespace config: Ubuntu, docker-in-docker, auto-start
-docker-compose.override.yaml  # Pre-built images (copied to /workspaces/firecrawl/ by setup.sh)
-setup.sh                   # All-in-one: clone, configure, start Firecrawl
+docker-compose.override.yaml  # Pinned pre-built images, loopback port (copied to /workspaces/firecrawl/ by setup.sh)
+setup.sh                   # All-in-one: clone the pinned release, configure, start Firecrawl
+find_contacts.py           # Find emails and phone numbers on a list of websites
 README.md                  # You are here
 ```
 
@@ -190,7 +244,7 @@ Expected. `USE_DB_AUTHENTICATION=false` is the correct setting for self-hosted. 
 
 **Docker Compose errors about `!reset`**
 
-The `docker-compose.override.yaml` uses `!reset null` (Docker Compose v2.24+). If your Codespace has an older version, delete the override and let it build from source: `rm /workspaces/firecrawl/docker-compose.override.yaml && cd /workspaces/firecrawl && docker compose up -d`
+The `docker-compose.override.yaml` uses `!reset null` (Docker Compose v2.24+). The override also uses `!override`, which needs the same version. If your Codespace has an older Docker Compose, rebuild the Codespace to get a current one rather than deleting the override: without it the images are no longer pinned and the API is published on all interfaces.
 
 **Port 3663 not accessible after tunnel**
 
