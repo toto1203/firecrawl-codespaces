@@ -99,6 +99,12 @@ def normalize_site(raw):
     parts = urllib.parse.urlsplit(raw)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return None
+    try:
+        host = parts.hostname or ""
+    except ValueError:
+        return None
+    if not re.fullmatch(r"(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,24}", host):
+        return None
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path or "/", parts.query, ""))
 
 
