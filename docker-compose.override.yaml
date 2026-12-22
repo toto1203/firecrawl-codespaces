@@ -1,10 +1,23 @@
-# Pre-built images — skips the 5-15 minute source build on first run.
+# Pre-built images, pinned by digest: the stack that starts is always the one
+# that was reviewed, never whatever ":latest" points to that day.
 # Copied into /workspaces/firecrawl/ by setup.sh.
-# If these images aren't available, setup.sh falls back to building from source.
+#
+# To upgrade: change FIRECRAWL_TAG / FIRECRAWL_COMMIT in setup.sh and the three
+# digests below together, then rebuild the Codespace.
 services:
   api:
-    image: ghcr.io/firecrawl/firecrawl:latest
+    # Firecrawl v2.11.987
+    image: ghcr.io/firecrawl/firecrawl:2.11.987@sha256:5ea949a60c33ac44b646cb620c8a28ba8a24262b2afc86abce5c81cbe81bce1c
     build: !reset null
+    # Publish on loopback only. Codespaces port forwarding still reaches it,
+    # but nothing else on the network can (the API has no authentication).
+    ports: !override
+      - "127.0.0.1:${PORT:-3002}:${INTERNAL_PORT:-3002}"
   playwright-service:
-    image: ghcr.io/firecrawl/playwright-service:latest
+    # No version tags are published for this image: ":latest" as of 2026-12-22.
+    image: ghcr.io/firecrawl/playwright-service@sha256:937fd57c1f093a2117d40ce0493bee4c9743ecc37f79564653b67425750903d6
+    build: !reset null
+  nuq-postgres:
+    # No version tags are published for this image: ":latest" as of 2026-12-22.
+    image: ghcr.io/firecrawl/nuq-postgres@sha256:c2e33ff3b8d462800132cb4d9d00ea0069fb046784a85b471293931386b35fc5
     build: !reset null
